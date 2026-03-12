@@ -180,12 +180,21 @@ public class PatientInfoPopup {
         setupCodeHistoryRecyclerView(popupView);
 
         // Create and show PopupWindow
-        popupWindow = new PopupWindow(popupView, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        Activity activity = (Activity) context;
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        int popupWidth = (int) (screenWidth * 0.86f);
+
+        popupWindow = new PopupWindow(
+                popupView,
+                popupWidth,                        
+                ViewGroup.LayoutParams.WRAP_CONTENT, 
+                true
+        );
         popupWindow.showAtLocation(anchorView, Gravity.CENTER, 0, 0);
         dimBackground(true);
 
         // Handle outside touch only if cancelable
-//        popupWindow.setOutsideTouchable(isCancelable);
+        // popupWindow.setOutsideTouchable(isCancelable);
         // Always require code selection, even if a code exists
         popupWindow.setOutsideTouchable(false);
         popupWindow.setFocusable(true);

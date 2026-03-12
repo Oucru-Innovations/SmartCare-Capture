@@ -1,5 +1,10 @@
 package com.smartcare.oximetry.sample;
 
+import com.smartcare.oximetry.sample.config.ApiConfig;
+import com.smartcare.oximetry.sample.network.RetrofitClient;
+import com.smartcare.oximetry.sample.network.ApiService;
+import com.smartcare.oximetry.sample.network.UploadResponse;
+
 import android.app.Activity;
 import android.content.Context;
 import android.os.Handler;
@@ -36,29 +41,30 @@ import android.net.Uri;
 import android.provider.MediaStore;
 import java.io.InputStream;
 import java.io.OutputStream;
+// For logging JSON response
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 public class FileUploader {
 
-//    private static final String BASE_URL = "http://13.250.243.25:8080/";
-    private static final String BASE_URL = "http://103.213.124.230/";
-//    private static final String BASE_URL = "http://vital-ei.oucru.org/";
+    private static final String BASE_URL = ApiConfig.BASE_URL;
+    private static final String STATIC_TOKEN = ApiConfig.API_TOKEN;
+    
     private static final int RETRY_DELAY_MS = 10000;
     private static final int MAX_RETRY_ATTEMPTS = 3;
-    private static final String STATIC_TOKEN = "1c47cc76a192d6e337895baf60b4ce770603213dc03b8954fee1b6c502f7065f";
 
     private static int retryCount = 0;
 
     private static Context appContext;
+    
+    private static final Gson gson = new GsonBuilder().setPrettyPrinting().create();
 
-    // to non activity context
     public static void setAppContext(Context context) {
         appContext = context.getApplicationContext();
     }
 
-    // Interface for handling upload results
     public interface UploadCallback {
         void onUploadComplete(boolean success, String message);
     }
-    // move file when upload is successful
     public static boolean moveFileToUploadedFolder(File file) {
         // Create Uploaded directory if it doesn't exist
         File uploadedDir = new File(file.getParentFile(), "Uploaded");
@@ -258,27 +264,54 @@ public static void uploadFile(Activity activity, String filePath, UploadCallback
 
             String checksum = calculateMD5(activity, filePath);
 
-            ApiService apiService = RetrofitClient.getClient().create(ApiService.class);
+            ApiService apiService =
+                    RetrofitClient.getInstance().create(ApiService.class);
+
 //            Call<ResponseBody> call = apiService.uploadFile(STATIC_TOKEN,checksum,body, owner); // for api/v1/file/smapp/upload
-            Call<ResponseBody> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
-            call.enqueue(new Callback<ResponseBody>() {
+            Call<UploadResponse> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
+            call.enqueue(new Callback<UploadResponse>() {
                 @Override
-                public void onResponse(Call<ResponseBody> call, Response<ResponseBody> response) {
+                public void onResponse(Call<UploadResponse> call, Response<UploadResponse> response) {
                     tempFile.delete(); // Clean up temp file
-                    if (response.isSuccessful()) {
-                        Toast.makeText(activity, "File upload successful", Toast.LENGTH_SHORT).show();
-                        Log.i("FileUploader", "File upload successful");
-                        retryCount = 0;
-                        callback.onUploadComplete(true, "File upload successful");
+                    if (response.isSuccessful() && response.body() != null) {
+                        UploadResponse uploadResponse = response.body();
+                        String message = uploadResponse.getMessage();
+                        
+                        // Log complete JSON response from server
+                        String jsonResponse = gson.toJson(uploadResponse);
+                        Log.i("FileUploader", "Server Response JSON:\n" + jsonResponse);
+                        
+                        // Log file information if available
+                        if (uploadResponse.getFile() != null) {
+                            UploadResponse.FileInfo fileInfo = uploadResponse.getFile();
+                            Log.i("FileUploader", "File ID: " + fileInfo.getId() + ", Filename: " + fileInfo.getFilename());
+                        }
+                        
+                        // Only consider upload successful if server confirms with specific messages
+                        if (message != null && 
+                            (message.equals("File uploaded successfully!") || 
+                             message.equals("File uploaded successfully"))) {
+                            Toast.makeText(activity, "File upload successful", Toast.LENGTH_SHORT).show();
+                            Log.i("FileUploader", "File upload successful: " + message);
+                            retryCount = 0;
+                            callback.onUploadComplete(true, message);
+                        } else {
+                            String errorMsg = "Server response: " + (message != null ? message : "Unknown error");
+                            Toast.makeText(activity, "File upload failed: " + errorMsg, Toast.LENGTH_SHORT).show();
+                            Log.e("FileUploader", "File upload failed: " + errorMsg);
+                            callback.onUploadComplete(false, errorMsg);
+                        }
                     } else {
-                        Toast.makeText(activity, "File upload failed: " + response.message(), Toast.LENGTH_SHORT).show();
-                        Log.e("FileUploader", "File upload failed: " + response.message());
+                        String errorMsg = response.message() != null ? response.message() : "Unknown error";
+                        Toast.makeText(activity, "File upload failed: " + errorMsg, Toast.LENGTH_SHORT).show();
+                        Log.e("FileUploader", "File upload failed: " + errorMsg);
+                        Log.e("FileUploader", "Response code: " + response.code());
                         scheduleRetry(activity, filePath, callback);
                     }
                 }
 
                 @Override
-                public void onFailure(Call<ResponseBody> call, Throwable t) {
+                public void onFailure(Call<UploadResponse> call, Throwable t) {
                     tempFile.delete(); // Clean up temp file
                     Toast.makeText(activity, "Error uploading file", Toast.LENGTH_SHORT).show();
                     Log.e("FileUploader", "Error uploading file", t);
@@ -300,26 +333,53 @@ public static void uploadFile(Activity activity, String filePath, UploadCallback
 
         String checksum = calculateMD5(activity, filePath);
 
-        ApiService apiService = RetrofitClient.getClient().create(ApiService.class);
+        ApiService apiService =
+                RetrofitClient.getInstance().create(ApiService.class);
+
 //        Call<ResponseBody> call = apiService.uploadFile(STATIC_TOKEN,checksum,body, owner); //for api/v1/file/smapp/upload
-        Call<ResponseBody> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
-        call.enqueue(new Callback<ResponseBody>() {
+        Call<UploadResponse> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
+        call.enqueue(new Callback<UploadResponse>() {
             @Override
-            public void onResponse(Call<ResponseBody> call, Response<ResponseBody> response) {
-                if (response.isSuccessful()) {
-                    Toast.makeText(activity, "File upload successful", Toast.LENGTH_SHORT).show();
-                    Log.i("FileUploader", "File upload successful");
-                    retryCount = 0;
-                    callback.onUploadComplete(true, "File upload successful");
+            public void onResponse(Call<UploadResponse> call, Response<UploadResponse> response) {
+                if (response.isSuccessful() && response.body() != null) {
+                    UploadResponse uploadResponse = response.body();
+                    String message = uploadResponse.getMessage();
+                    
+                    // Log complete JSON response from server
+                    String jsonResponse = gson.toJson(uploadResponse);
+                    Log.i("FileUploader", "Server Response JSON:\n" + jsonResponse);
+                    
+                    // Log file information if available
+                    if (uploadResponse.getFile() != null) {
+                        UploadResponse.FileInfo fileInfo = uploadResponse.getFile();
+                        Log.i("FileUploader", "File ID: " + fileInfo.getId() + ", Filename: " + fileInfo.getFilename());
+                    }
+                    
+                    // Only consider upload successful if server confirms with specific messages
+                    if (message != null && 
+                        (message.equals("File uploaded successfully!") || 
+                         message.equals("File uploaded successfully"))) {
+                        Toast.makeText(activity, "File upload successful", Toast.LENGTH_SHORT).show();
+                        Log.i("FileUploader", "File upload successful: " + message);
+                        retryCount = 0;
+                        callback.onUploadComplete(true, message);
+                    } else {
+                        String errorMsg = "Server response: " + (message != null ? message : "Unknown error");
+                        Toast.makeText(activity, "File upload failed: " + errorMsg, Toast.LENGTH_SHORT).show();
+                        Log.e("FileUploader", "File upload failed: " + errorMsg);
+                        callback.onUploadComplete(false, errorMsg);
+                    }
                 } else {
-                    Toast.makeText(activity, "File upload failed: " + response.message(), Toast.LENGTH_SHORT).show();
-                    Log.e("FileUploader", "File upload failed: " + response.message());
+                    String errorMsg = response.message() != null ? response.message() : "Unknown error";
+                    Toast.makeText(activity, "File upload failed: " + errorMsg, Toast.LENGTH_SHORT).show();
+                    Log.e("FileUploader", "File upload failed: " + errorMsg);
+                    Log.e("FileUploader", "Response code: " + response.code());
                     scheduleRetry(activity, filePath, callback);
                 }
             }
 
             @Override
-            public void onFailure(Call<ResponseBody> call, Throwable t) {
+            public void onFailure(Call<UploadResponse> call, Throwable t) {
                 Toast.makeText(activity, "Error uploading file", Toast.LENGTH_SHORT).show();
                 Log.e("FileUploader", "Error uploading file", t);
                 scheduleRetry(activity, filePath, callback);
@@ -453,32 +513,57 @@ public static String calculateMD5(Context context, String filePath) {
                     }
                 }
                 inputStream.close();
-
                 RequestBody requestFile = RequestBody.create(MediaType.parse("multipart/form-data"), tempFile);
                 MultipartBody.Part body = MultipartBody.Part.createFormData("file", fileName, requestFile);
                 RequestBody owner = RequestBody.create(MediaType.parse("multipart/form-data"), ownerName);
 
                 String checksum = calculateMD5(appContext, filePath);
 
-                ApiService apiService = RetrofitClient.getClient().create(ApiService.class);
+                ApiService apiService =
+                        RetrofitClient.getInstance().create(ApiService.class);
+
 //                Call<ResponseBody> call = apiService.uploadFile(STATIC_TOKEN,checksum,body, owner); // for api/v1/file/smapp/upload
-                Call<ResponseBody> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
-                call.enqueue(new Callback<ResponseBody>() {
+                Call<UploadResponse> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
+                call.enqueue(new Callback<UploadResponse>() {
                     @Override
-                    public void onResponse(Call<ResponseBody> call, Response<ResponseBody> response) {
+                    public void onResponse(Call<UploadResponse> call, Response<UploadResponse> response) {
                         tempFile.delete(); // Clean up temp file
-                        if (response.isSuccessful()) {
-                            Log.i("FileUploader", "File upload successful");
-                            retryCount = 0;
-                            callback.onUploadComplete(true, "File upload successful");
+                        if (response.isSuccessful() && response.body() != null) {
+                            UploadResponse uploadResponse = response.body();
+                            String message = uploadResponse.getMessage();
+                            
+                            // Log complete JSON response from server
+                            String jsonResponse = gson.toJson(uploadResponse);
+                            Log.i("FileUploader", "Server Response JSON:\n" + jsonResponse);
+                            
+                            // Log file information if available
+                            if (uploadResponse.getFile() != null) {
+                                UploadResponse.FileInfo fileInfo = uploadResponse.getFile();
+                                Log.i("FileUploader", "File ID: " + fileInfo.getId() + ", Filename: " + fileInfo.getFilename());
+                            }
+                            
+                            // Only consider upload successful if server confirms with specific messages
+                            if (message != null && 
+                                (message.equals("File uploaded successfully!") || 
+                                 message.equals("File uploaded successfully"))) {
+                                Log.i("FileUploader", "File upload successful: " + message);
+                                retryCount = 0;
+                                callback.onUploadComplete(true, message);
+                            } else {
+                                String errorMsg = "Server response: " + (message != null ? message : "Unknown error");
+                                Log.e("FileUploader", "File upload failed: " + errorMsg);
+                                callback.onUploadComplete(false, errorMsg);
+                            }
                         } else {
-                            Log.e("FileUploader", "File upload failed: " + response.message());
+                            String errorMsg = response.message() != null ? response.message() : "Unknown error";
+                            Log.e("FileUploader", "File upload failed: " + errorMsg);
+                            Log.e("FileUploader", "Response code: " + response.code());
                             scheduleRetryWithoutActivity(filePath, callback);
                         }
                     }
 
                     @Override
-                    public void onFailure(Call<ResponseBody> call, Throwable t) {
+                    public void onFailure(Call<UploadResponse> call, Throwable t) {
                         tempFile.delete(); // Clean up temp file
                         Log.e("FileUploader", "Error uploading file", t);
                         scheduleRetryWithoutActivity(filePath, callback);
@@ -499,24 +584,54 @@ public static String calculateMD5(Context context, String filePath) {
 
             String checksum = calculateMD5(appContext, filePath);
 
-            ApiService apiService = RetrofitClient.getClient().create(ApiService.class);
+            ApiService apiService =
+                    RetrofitClient.getInstance().create(ApiService.class);
+
 //            Call<ResponseBody> call = apiService.uploadFile(STATIC_TOKEN,checksum,body, owner);//for api/v1/file/smapp/upload
-            Call<ResponseBody> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
-            call.enqueue(new Callback<ResponseBody>() {
+            Call<UploadResponse> call = apiService.uploadFile(body, owner); // for api/v1/file/upload
+            call.enqueue(new Callback<UploadResponse>() {
                 @Override
-                public void onResponse(Call<ResponseBody> call, Response<ResponseBody> response) {
-                    if (response.isSuccessful()) {
-                        Log.i("FileUploader", "File upload successful");
-                        retryCount = 0;
-                        callback.onUploadComplete(true, "File upload successful");
+                public void onResponse(Call<UploadResponse> call, Response<UploadResponse> response) {
+                    if (response.isSuccessful() && response.body() != null) {
+                        UploadResponse uploadResponse = response.body();
+                        String message = uploadResponse.getMessage();
+                        
+                        // Log complete JSON response from server
+                        if (BuildConfig.DEBUG) {
+                            String jsonResponse = gson.toJson(uploadResponse);
+                            Log.i("FileUploader", "Server Response JSON:\n" + jsonResponse);
+                        }
+                        
+                        // Log file information if available
+                        if (BuildConfig.DEBUG && uploadResponse.getFile() != null) {
+                            UploadResponse.FileInfo fileInfo = uploadResponse.getFile();
+                            Log.i("FileUploader",
+                                    "File ID: " + fileInfo.getId() +
+                                    ", File name: " + fileInfo.getFilename());
+                        }
+                        
+                        // Only consider upload successful if server confirms with specific messages
+                        if (message != null && 
+                            (message.equals("File uploaded successfully!") || 
+                             message.equals("File uploaded successfully"))) {
+                            Log.i("FileUploader", "File upload successful: " + message);
+                            retryCount = 0;
+                            callback.onUploadComplete(true, message);
+                        } else {
+                            String errorMsg = "Server response: " + (message != null ? message : "Unknown error");
+                            Log.e("FileUploader", "File upload failed: " + errorMsg);
+                            callback.onUploadComplete(false, errorMsg);
+                        }
                     } else {
-                        Log.e("FileUploader", "File upload failed: " + response.message());
+                        String errorMsg = response.message() != null ? response.message() : "Unknown error";
+                        Log.e("FileUploader", "File upload failed: " + errorMsg);
+                        Log.e("FileUploader", "Response code: " + response.code());
                         scheduleRetryWithoutActivity(filePath, callback);
                     }
                 }
 
                 @Override
-                public void onFailure(Call<ResponseBody> call, Throwable t) {
+                public void onFailure(Call<UploadResponse> call, Throwable t) {
                     Log.e("FileUploader", "Error uploading file", t);
                     scheduleRetryWithoutActivity(filePath, callback);
                 }
@@ -533,34 +648,34 @@ public static String calculateMD5(Context context, String filePath) {
             callback.onUploadComplete(false, "Max retry attempts reached");
         }
     }
-    private static class RetrofitClient {
-        private static Retrofit retrofit = null;
+//    private static class RetrofitClient {
+//        private static Retrofit retrofit = null;
+//
+//        public static Retrofit getClient() {
+//            if (retrofit == null) {
+//                retrofit = new Retrofit.Builder()
+//                        .baseUrl(ApiConfig.BASE_URL)
+//                        .addConverterFactory(GsonConverterFactory.create())
+//                        .build();
+//            }
+//            return retrofit;
+//        }
+//    }
 
-        public static Retrofit getClient() {
-            if (retrofit == null) {
-                retrofit = new Retrofit.Builder()
-                        .baseUrl(BASE_URL)
-                        .addConverterFactory(GsonConverterFactory.create())
-                        .build();
-            }
-            return retrofit;
-        }
-    }
-
-    private interface ApiService {
-        @Multipart
-//        @POST("api/v1/file/smapp/upload")
-        @POST("api/v1/file/upload") //route for upload nepal server
-        Call<ResponseBody> uploadFile(
-//                @Header("x-static-token") String staticToken,
-//                @Header("x-content-md5") String checksum,
-                @Part MultipartBody.Part file,
-                @Part("owner") RequestBody owner
-        );
-    }
+//    private interface ApiService {
+//        @Multipart
+////        @POST("api/v1/file/smapp/upload")
+//        @POST("api/v1/file/upload") //route for upload nepal server
+//        Call<ResponseBody> uploadFile(
+////                @Header("x-static-token") String staticToken,
+////                @Header("x-content-md5") String checksum,
+//                @Part MultipartBody.Part file,
+//                @Part("owner") RequestBody owner
+//        );
+//    }
 
     public static String getBaseUrl() {
-        return BASE_URL;
+        return ApiConfig.BASE_URL;
     }
 }
 

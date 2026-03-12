@@ -32,8 +32,7 @@
             android:layout_weight="1"
             android:textSize="16sp"
             android:padding="8dp"
-            android:textColor="#666666"
-            android:background="@drawable/edit_text_background" />
+            android:textColor="#666666" />
 
         <ImageButton
             android:id="@+id/device1Delete"
@@ -61,8 +60,7 @@
             android:layout_weight="1"
             android:textSize="16sp"
             android:padding="8dp"
-            android:textColor="#666666"
-            android:background="@drawable/edit_text_background" />
+            android:textColor="#666666" />
 
         <ImageButton
             android:id="@+id/device2Delete"

@@ -55,6 +55,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.os.AsyncTask;
 import android.os.Build;
@@ -63,6 +64,7 @@ import android.os.Handler;
 import android.os.Message;
 
 
+import androidx.appcompat.view.WindowCallbackWrapper;
 import androidx.core.app.ActivityCompat;
 
 import android.text.Html;
@@ -74,6 +76,8 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.View.OnClickListener;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
@@ -121,6 +125,12 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.provider.Settings;
 import com.github.psambit9791.jdsp.signal.Detrend;
+
+import android.util.Log;
+import com.smartcare.oximetry.sample.BuildConfig;
+
+
+
 /**
  * This Activity is responsible for recording, displaying and uploading a physiological signal
  * using a SmartCare Analytics Ltd. Bluetooth pulse oximeter.
@@ -180,6 +190,8 @@ public class RecordActivity extends Activity {
     private boolean isConnected = false;
 //    test
     private String filePath;
+    // Bluetooth Event Interceptor
+    private BluetoothEventInterceptor bluetoothInterceptor;
     //trend line
     private SimpleXYSeries mTrendSeries;  // Trendline data
     //chunk file config
@@ -403,6 +415,14 @@ public class RecordActivity extends Activity {
                     }
 //                    target.mHrDisplay.setText(String.valueOf(latestHeartRateValue));
 //                    target.mSpo2Display.setText(String.valueOf((int) latestSpO2Value));
+
+                    if (target.mControlButton.getText().toString().equals(target.getString(R.string.record_start))) {
+                        target.runOnUiThread(() -> {
+                            target.mControlButton.setText(target.getString(R.string.record_stop));
+                            target.mControlButton.setOnClickListener(v -> target.stopDisconnectExit());
+                        });
+                    }
+
                     long currentTime = System.currentTimeMillis();
                     if (currentTime - lastUpdateTime >= UPDATE_INTERVAL) {
                         // Update UI with the latest values
@@ -445,12 +465,12 @@ public class RecordActivity extends Activity {
                 // smartcare turn off when it is connected
                 case ConnectionManager.MESSAGE_CONNECTION_LOST:
                     Toast.makeText(target, "Bluetooth connection lost", Toast.LENGTH_SHORT).show();
-                    FileLogger.w(TAG, "Bluetooth connection lost (smartcare turn off when it is connecting to app)");
-                    //new
-                    target.isConnected = false; //new
-//                    isRecordingSessionActive = false;
-//                    target.bluetoothAdapter.startDiscovery();
-
+                    FileLogger.w(TAG, "Bluetooth connection lost - forcing stop to save data");
+                    target.isConnected = false;
+                    // Force stop recording to rename 'unknown' file to end timestamp
+                    if (isRecordingSessionActive) {
+                        target.stopDisconnectExit();
+                    }
                     break;
                 case ConnectionManager.MESSAGE_RECORDING_STARTED:
                     data = msg.getData();
@@ -472,6 +492,18 @@ public class RecordActivity extends Activity {
 
                     //new
                     target.isConnected = true;
+                    
+                    target.runOnUiThread(() -> {
+                        target.mControlButton.setText(target.getString(R.string.record_stop));
+                        target.mControlButton.setEnabled(true);
+                        target.mControlButton.setOnClickListener(new OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                target.stopDisconnectExit();
+                            }
+                        });
+                    });
+
 //                    target.bluetoothAdapter.cancelDiscovery();
                     if (ActivityCompat.checkSelfPermission(target, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
                         target.bluetoothAdapter.cancelDiscovery();
@@ -524,11 +556,12 @@ public class RecordActivity extends Activity {
                     break;
                 case ConnectionManager.MESSAGE_DEVICE_NOT_FOUND:
                     Toast.makeText(target, "No oximeter device found", Toast.LENGTH_SHORT).show();
-                    //new
                     target.isConnected = false;
                     target.bluetoothAdapter.startDiscovery();
-                    // Clear the pending MAC address as the connection failed
-
+                    // If we were recording and lost device, stop to save data
+                    if (isRecordingSessionActive) {
+                        target.stopDisconnectExit();
+                    }
                     break;
                 default:
                     Log.e(target.getString(R.string.app_name), "Unknown message ID from ConnectionManager");
@@ -625,10 +658,14 @@ public class RecordActivity extends Activity {
             mControlButton.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    stopDisconnectExit();
+                     stopDisconnectExit();
                     blockedList.add(connectedMac);
                     //new
                     isConnected = false; //new
+                    // Clear interceptor MAC address on disconnect
+                    if (bluetoothInterceptor != null) {
+                        bluetoothInterceptor.setConnectedMacAddress(null);
+                    }
 //                    bluetoothAdapter.startDiscovery(); // new
                     if (ActivityCompat.checkSelfPermission(RecordActivity.this, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
                             ActivityCompat.checkSelfPermission(RecordActivity.this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
@@ -651,7 +688,7 @@ public class RecordActivity extends Activity {
         @Override
         protected void onPreExecute() {
             Log.i(getString(R.string.app_name), "Disconnector task started");
-            mControlButton.setText(getString(R.string.record_start));
+
             mControlButton.setEnabled(false);
         }
 
@@ -881,6 +918,10 @@ public class RecordActivity extends Activity {
         if (connectionManager == null) {
             connectionManager = new ConnectionManager(this, mHandler);
         }
+        
+        // Initialize Bluetooth Event Interceptor
+        bluetoothInterceptor = new BluetoothEventInterceptor(this, macAddressQueue);
+        Log.i(TAG, "BluetoothEventInterceptor initialized");
         //new
         if(connectionManager.isRecording()){
 
@@ -888,7 +929,7 @@ public class RecordActivity extends Activity {
 
         patientInfoPopup.resetPatientCode();
 
-
+        Log.d("TEST_CONFIG", BuildConfig.BASE_URL);
 
 //        updateMacAddressDisplay();
     }
@@ -947,7 +988,6 @@ public class RecordActivity extends Activity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.main_menu, menu);
-
         return true;
     }
 
@@ -958,10 +998,10 @@ public class RecordActivity extends Activity {
                 showConnectedDevicesPopup();
                 return true;
             case R.id.action_manage_files:
-//                if(isRecordingSessionActive){
-//                    Toast.makeText(this, "Please stop recording before managing files", Toast.LENGTH_SHORT).show();
-//                    return true;
-//                }
+                    //if(isRecordingSessionActive){
+                    //Toast.makeText(this, "Please stop recording before managing files", Toast.LENGTH_SHORT).show();
+                    //return true;
+                    //}
                 Intent manageFilesIntent = new Intent(this, FileManagerActivity.class);
                 startActivity(manageFilesIntent);
                 return true;
@@ -1042,6 +1082,10 @@ public class RecordActivity extends Activity {
                             boolean success = connectionManager.connect(deviceMac);
                             if(success){
                                 isConnected = true;
+                                // Update interceptor with connected MAC address
+                                if (bluetoothInterceptor != null) {
+                                    bluetoothInterceptor.setConnectedMacAddress(deviceMac);
+                                }
                                 //pause scanning
                                 Log.i(getString(R.string.app_name), "Connector task started");
                                 mControlButton.setText(getString(R.string.record_stop));
@@ -1291,6 +1335,12 @@ public class RecordActivity extends Activity {
 
         devicesDialog = builder.create();
         devicesDialog.show();
+
+        Window window = devicesDialog.getWindow();
+        if (window != null) {
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.85);
+            window.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+        }
     }
     private void updatePopupMacAddressDisplay(TextView device1TextView, TextView device2TextView,
                                               ImageButton device1DeleteButton, ImageButton device2DeleteButton) {
@@ -1692,6 +1742,12 @@ public class RecordActivity extends Activity {
 
         if (scanHandler != null && scanRunnable != null) {
             scanHandler.removeCallbacks(scanRunnable);
+        }
+        
+        // Cleanup Bluetooth Event Interceptor
+        if (bluetoothInterceptor != null) {
+            bluetoothInterceptor.cleanup();
+            Log.i(TAG, "BluetoothEventInterceptor cleaned up");
         }
 
         // Unregister Bluetooth receiver to prevent memory leaks
