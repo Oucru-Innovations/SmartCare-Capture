@@ -2,6 +2,7 @@ package com.smartcare.oximetry.sample;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.net.Uri;
 import android.text.InputType;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -15,9 +16,6 @@ import android.widget.Toast;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
-import java.io.File;
-import java.io.FileReader;
-import java.io.IOException;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -124,21 +122,21 @@ public class AnnotationHistory {
     }
 
     private static List<ShowAnnotate.AnnotationEntry> loadAnnotations(Context context) {
+        Uri uri = AnnotationStorage.findEntry(context, AnnotationStorage.MASTER_FILE_NAME,
+                AnnotationStorage.MASTER_PATH_MARKER);
+        if (uri == null) {
+            return new ArrayList<>();
+        }
+        String json = AnnotationStorage.readText(context, uri);
+        if (json == null || json.trim().isEmpty()) {
+            return new ArrayList<>();
+        }
         try {
-            File jsonFile = getAnnotationFile(context);
-
-            if (!jsonFile.exists()) {
-                return new ArrayList<>();
-            }
-
-            FileReader reader = new FileReader(jsonFile);
             Type listType = new TypeToken<ArrayList<ShowAnnotate.AnnotationEntry>>(){}.getType();
-            List<ShowAnnotate.AnnotationEntry> annotations = gson.fromJson(reader, listType);
-            reader.close();
-
+            List<ShowAnnotate.AnnotationEntry> annotations = gson.fromJson(json, listType);
             return annotations != null ? annotations : new ArrayList<>();
-        } catch (IOException e) {
-            Log.e(TAG, "Error reading annotations", e);
+        } catch (Exception e) {
+            Log.e(TAG, "Error parsing annotations", e);
             return new ArrayList<>();
         }
     }
@@ -239,13 +237,5 @@ public class AnnotationHistory {
             activeDeleteDialog.dismiss();
         }
         activeDeleteDialog = builder.show();
-    }
-
-    private static File getAnnotationFile(Context context) {
-        File downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS);
-        File oximeterDataDir = new File(downloadsDir, "OximeterData");
-        File annotationDir = new File(oximeterDataDir, "Annotation");
-        return new File(annotationDir, "Annotations.json");
     }
 }

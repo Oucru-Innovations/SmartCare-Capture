@@ -3,7 +3,7 @@ package com.smartcare.oximetry.sample;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.os.Environment;
+import android.net.Uri;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -21,9 +21,6 @@ import android.widget.Toast;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
-import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Type;
 import java.text.SimpleDateFormat;
@@ -254,17 +251,9 @@ public class ShowAnnotate {
             // Save to file
             saveAnnotations(annotations);
 
-            // Create single note JSON file for server
-            java.io.File downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(
-                    android.os.Environment.DIRECTORY_DOWNLOADS);
-            java.io.File mainFolder = new java.io.File(downloadsDir, "OximeterData");
-            if (!mainFolder.exists()) {
-                mainFolder.mkdirs();
-            }
-
+            // Create single note JSON file for server (via MediaStore so it works on Android 11+)
             String singleFileName = "Annotation_" + patientCode + "_" + timeStamp.replace(" ", ".")
                     .replace(":", ".").replace("-", ".") + "_.json";
-            File singleNoteFile = new File(mainFolder, singleFileName);
 
             // Create JSON with specific format for server
             Map<String, Object> serverNote = new HashMap<>();
@@ -314,25 +303,31 @@ public class ShowAnnotate {
                 serverNote.put("reason_invalid_data", "");
             }
 
-            try (FileWriter writer = new FileWriter(singleNoteFile)) {
-                gson.toJson(serverNote, writer);
-                OximeterDataFileIndex.refreshMediaStore(context);
-
-                // Upload the file to server
-                FileUploader.uploadFile(singleNoteFile.getAbsolutePath(), new FileUploader.UploadCallback() {
-                    @Override
-                    public void onUploadComplete(boolean success, String message) {
-                        if (success) {
-                            // Move to Uploaded folder on success
-                            FileUploader.moveFileToUploadedFolder(singleNoteFile);
-                            Log.i(TAG, "Note file uploaded successfully");
-                        } else {
-                            // File stays in main folder for retry later
-                            Log.e(TAG, "Failed to upload note file: " + message);
-                        }
-                    }
-                });
+            Uri exportUri = AnnotationStorage.createEntry(context, singleFileName,
+                    AnnotationStorage.exportRelativePath(), AnnotationStorage.MIME_JSON);
+            if (exportUri == null) {
+                throw new IOException("Failed to create export MediaStore entry: " + singleFileName);
             }
+            if (!AnnotationStorage.writeText(context, exportUri, gson.toJson(serverNote))) {
+                throw new IOException("Failed to write export note: " + singleFileName);
+            }
+            OximeterDataFileIndex.notifyRecordingSaved(context, exportUri, singleFileName);
+
+            // Upload the file to server (content URI is supported by FileUploader)
+            final String exportUriString = exportUri.toString();
+            FileUploader.uploadFile(exportUriString, new FileUploader.UploadCallback() {
+                @Override
+                public void onUploadComplete(boolean success, String message) {
+                    if (success) {
+                        // Move to Uploaded folder on success
+                        FileUploader.moveFileToUploadedFolderFromUri(context, exportUriString);
+                        Log.i(TAG, "Note file uploaded successfully");
+                    } else {
+                        // File stays in main folder for retry later
+                        Log.e(TAG, "Failed to upload note file: " + message);
+                    }
+                }
+            });
 
             Toast.makeText(context, "Note saved", Toast.LENGTH_SHORT).show();
         } catch (IOException e) {
@@ -340,53 +335,36 @@ public class ShowAnnotate {
             Toast.makeText(context, "Failed to save note", Toast.LENGTH_SHORT).show();
         }
     }
-    // Load annotations from JSON file
+    // Load annotations from the master Annotations.json via MediaStore (scoped-storage safe).
     private List<AnnotationEntry> loadAnnotations() throws IOException {
-        File jsonFile = getAnnotationFile();
-
-        if (!jsonFile.exists()) {
+        Uri uri = AnnotationStorage.findEntry(context, AnnotationStorage.MASTER_FILE_NAME,
+                AnnotationStorage.MASTER_PATH_MARKER);
+        if (uri == null) {
             return new ArrayList<>();
         }
-
-        try (FileReader reader = new FileReader(jsonFile)) {
+        String json = AnnotationStorage.readText(context, uri);
+        if (json == null || json.trim().isEmpty()) {
+            return new ArrayList<>();
+        }
+        try {
             Type listType = new TypeToken<ArrayList<AnnotationEntry>>(){}.getType();
-            List<AnnotationEntry> annotations = gson.fromJson(reader, listType);
+            List<AnnotationEntry> annotations = gson.fromJson(json, listType);
             return annotations != null ? annotations : new ArrayList<>();
-        } catch (IOException e) {
-            Log.e(TAG, "Error reading annotations", e);
+        } catch (Exception e) {
+            Log.e(TAG, "Error parsing annotations", e);
             return new ArrayList<>();
         }
     }
 
-    // Save annotations to JSON file
+    // Save annotations to the master Annotations.json via MediaStore (scoped-storage safe).
     private void saveAnnotations(List<AnnotationEntry> annotations) throws IOException {
-        File jsonFile = getAnnotationFile();
-
-        // Create directory if it doesn't exist
-        if (!jsonFile.getParentFile().exists()) {
-            boolean created = jsonFile.getParentFile().mkdirs();
-            if (!created) {
-                throw new IOException("Failed to create annotation directory");
-            }
+        Uri uri = AnnotationStorage.ensureMasterEntry(context);
+        if (uri == null) {
+            throw new IOException("Failed to create Annotations.json MediaStore entry");
         }
-
-        try (FileWriter writer = new FileWriter(jsonFile)) {
-            gson.toJson(annotations, writer);
+        if (!AnnotationStorage.writeText(context, uri, gson.toJson(annotations))) {
+            throw new IOException("Failed to write Annotations.json");
         }
-    }
-
-    // Get JSON file for annotations
-    private File getAnnotationFile() {
-        File directory = getAnnotationDirectory();
-        return new File(directory, "Annotations.json");
-    }
-
-    // Helper method to get annotation directory
-    private File getAnnotationDirectory() {
-        File downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS);
-        File oximeterDataDir = new File(downloadsDir, "OximeterData");
-        return new File(oximeterDataDir, "Annotation");
     }
 
     // Enforce the 5-note limit for a specific patient

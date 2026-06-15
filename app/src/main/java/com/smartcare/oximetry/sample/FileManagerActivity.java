@@ -9,12 +9,10 @@ import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
-import android.provider.Settings;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -61,12 +59,6 @@ public class FileManagerActivity extends Activity {
     private Button refreshButton;
     private Button backButton;
     private Button folderAccessButton;
-
-    /** Shown at most once per File Manager visit when list is empty (API 30+ all-files settings). */
-    private boolean manageAllFilesAutoPromptShown;
-    /** User tapped "Not now" on All files access; fall back to SAF. */
-    private boolean manageAllFilesDeclinedThisSession;
-    private boolean manageAllFilesDialogShowing;
 
     /** User chose "Not now" on the automatic folder-access explanation. */
     private boolean autoSafDeclinedThisSession;
@@ -282,8 +274,7 @@ public class FileManagerActivity extends Activity {
             if (!csvFiles.isEmpty() || OximeterDataTreeAccess.getPersistedTreeUri(this) != null) {
                 return;
             }
-            if (autoSafDeclinedThisSession || autoSafDialogShowing
-                    || manageAllFilesDialogShowing) {
+            if (autoSafDeclinedThisSession || autoSafDialogShowing) {
                 return;
             }
             promptNextEmptyListAccessStep();
@@ -291,66 +282,11 @@ public class FileManagerActivity extends Activity {
         mainHandler.postDelayed(pendingAutoSafRunnable, 450);
     }
 
-    /**
-     * Prefer "All files access" (one Settings toggle on API 30+) so {@code File} paths under
-     * {@code Download/OximeterData} work without SAF. Falls back to SAF if declined or unavailable.
-     */
     private void promptNextEmptyListAccessStep() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            if (!manageAllFilesAutoPromptShown && !manageAllFilesDeclinedThisSession) {
-                manageAllFilesAutoPromptShown = true;
-                showManageAllFilesAccessRationaleDialog();
-                return;
-            }
-        }
         showAutoFolderAccessRationaleDialog();
     }
 
-    private void openManageAllFilesAccessSettings() {
-        try {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-            intent.setData(Uri.parse("package:" + getPackageName()));
-            startActivity(intent);
-        } catch (Exception e) {
-            Log.w(TAG, "ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION failed", e);
-            try {
-                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                fallback.setData(Uri.parse("package:" + getPackageName()));
-                startActivity(fallback);
-            } catch (Exception e2) {
-                Log.e(TAG, "Could not open app settings", e2);
-                Toast.makeText(this, R.string.file_manager_manage_all_files_unavailable, Toast.LENGTH_LONG).show();
-            }
-        }
-    }
-
-    private void showManageAllFilesAccessRationaleDialog() {
-        manageAllFilesDialogShowing = true;
-        FileLogger.logEvent("FILES", "FILE_MANAGER_MANAGE_ALL_FILES_PROMPT", "showing", this);
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.file_manager_manage_all_files_title)
-                .setMessage(R.string.file_manager_manage_all_files_message)
-                .setPositiveButton(R.string.file_manager_manage_all_files_open_settings, (d, w) -> {
-                    manageAllFilesDialogShowing = false;
-                    openManageAllFilesAccessSettings();
-                })
-                .setNegativeButton(R.string.file_manager_manage_all_files_not_now, (d, w) -> {
-                    manageAllFilesDialogShowing = false;
-                    manageAllFilesDeclinedThisSession = true;
-                    promptNextEmptyListAccessStep();
-                })
-                .setOnCancelListener(d -> {
-                    manageAllFilesDialogShowing = false;
-                    manageAllFilesDeclinedThisSession = true;
-                    promptNextEmptyListAccessStep();
-                })
-                .show();
-    }
-
     private void showAutoFolderAccessRationaleDialog() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
-            return;
-        }
         autoSafDialogShowing = true;
         FileLogger.logEvent("FILES", "FILE_MANAGER_SAF_AUTO_PROMPT", "showing", this);
         new AlertDialog.Builder(this)

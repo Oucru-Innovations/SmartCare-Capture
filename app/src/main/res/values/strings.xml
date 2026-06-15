@@ -55,9 +55,4 @@
     <string name="file_manager_saf_continue">Continue</string>
     <string name="file_manager_saf_cancel">Not now</string>
     <string name="file_manager_choose_folder_manual">Choose folder</string>
-    <string name="file_manager_manage_all_files_title">Allow access to all files</string>
-    <string name="file_manager_manage_all_files_message">On this Android version, normal “Storage” permission does not let the app read every file in Download/OximeterData. Open settings once and turn on “All files access” (or the equivalent) for SmartCare Capture — then return here. No folder picker is needed.</string>
-    <string name="file_manager_manage_all_files_open_settings">Open settings</string>
-    <string name="file_manager_manage_all_files_not_now">Not now</string>
-    <string name="file_manager_manage_all_files_unavailable">Could not open storage settings. Use “Choose folder” if the list stays empty.</string>
 </resources>
