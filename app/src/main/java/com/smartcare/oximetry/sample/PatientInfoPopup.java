@@ -33,6 +33,8 @@ import java.util.regex.Pattern;
  */
 public class PatientInfoPopup {
     private static final String PREFS_NAME = "PatientInfoPrefs";
+    /** Phần đầu mã được điền sẵn; chỉ có phần này thì chưa phải mã hợp lệ. */
+    private static final String RESEARCH_CODE_PREFIX = "66EI-003-";
     private static final String KEY_RESEARCH_CODE = "research_code";
     private static final String KEY_LOCATION_CODE = "location_code";
     private static final String KEY_SERIAL_NUMBER = "serial_number";
@@ -360,7 +362,9 @@ public class PatientInfoPopup {
 
     private void loadSavedData() {
         if (researchCodeEditText != null) {
-            researchCodeEditText.setText(preferences.getString(KEY_RESEARCH_CODE, ""));
+            researchCodeEditText.setText(isPatientCodeEmpty()
+                    ? RESEARCH_CODE_PREFIX : preferences.getString(KEY_RESEARCH_CODE, ""));
+            researchCodeEditText.setSelection(researchCodeEditText.length()); // gõ tiếp ngay sau prefix
             locationCodeEditText.setText(preferences.getString(KEY_LOCATION_CODE, ""));
             serialNumberEditText.setText(preferences.getString(KEY_SERIAL_NUMBER, ""));
         }
@@ -412,6 +416,8 @@ public class PatientInfoPopup {
             if (onPatientInfoSavedListener != null) {
                 onPatientInfoSavedListener.onPatientInfoSaved();
             }
+        } else {
+            validateResearchCode(researchCode); // hiện lỗi thay vì im lặng không lưu
         }
     }
 
@@ -419,7 +425,7 @@ public class PatientInfoPopup {
     private boolean isResearchCodeValid(String researchCode) {
 //        Pattern pattern = Pattern.compile("^\\d{2}[A-Z]{2}[a-z]?$");
 //        return pattern.matcher(researchCode).matches();
-        return !researchCode.isEmpty();
+        return !researchCode.isEmpty() && !researchCode.trim().equals(RESEARCH_CODE_PREFIX);
     }
 
     private boolean isLocationCodeValid(String locationCode) {
@@ -493,7 +499,7 @@ public class PatientInfoPopup {
             return;
         }
         if (!isResearchCodeValid(code)) {
-            researchCodeEditText.setError("Sai định dạng (vd. 12AB hoặc 12ABc)");
+            researchCodeEditText.setError("Vui lòng nhập tiếp mã bệnh nhân (vd. 66EI-003-001)");
             return;
         }
         researchCodeEditText.setError(null);
