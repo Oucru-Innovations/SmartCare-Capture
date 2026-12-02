@@ -4,13 +4,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
-import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -21,14 +21,16 @@ import android.widget.Toast;
 import com.google.gson.GsonBuilder;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /**
- * Khi phiên đo 20 phút kết thúc: một popup gộp Session note + "Bảng khảo sát ý kiến bệnh nhân về
+ * Khi phiên đo 20 phút kết thúc: popup "Bảng khảo sát ý kiến bệnh nhân về
  * thiết bị đeo" → xuất một file Annotation_*.json (data_type = "session_survey")
  * và upload như annotation.
  */
@@ -37,6 +39,9 @@ final class SessionSurveyDialog {
 
     private static final String[] DISCOMFORT = {"Không", "Khó chịu không đáng kể", "Có", "Rất khó chịu"};
     private static final String[] DISCOMFORT_CODES = {"khong", "khong_dang_ke", "co", "rat_kho_chiu"};
+    // "Khác" phải ở cuối (validate dựa vào vị trí này).
+    private static final String[] DIFFICULTY = {"Không", "Kết nối thiết bị", "Cảm biến bị tuột", "Khác"};
+    private static final String[] DIFFICULTY_CODES = {"khong", "ket_noi", "cam_bien_tuot", "khac"};
 
     private final Activity activity;
     private final String researchCode;
@@ -48,7 +53,7 @@ final class SessionSurveyDialog {
         this.measurement = measurement;
     }
 
-    /** Hiện popup gộp (Session note + khảo sát) khi phiên đo kết thúc; {@code measurement} ghi kèm JSON. */
+    /** Hiện popup khảo sát khi phiên đo kết thúc; {@code measurement} ghi kèm JSON. */
     static void show(Activity activity, String researchCode, Map<String, Object> measurement) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             return;
@@ -58,11 +63,6 @@ final class SessionSurveyDialog {
 
     private AlertDialog build() {
         LinearLayout root = column();
-
-        bold(root, "Thời điểm thu:");
-        Choice meal = new Choice(root, new String[]{"Trước bữa ăn", "Sau bữa ăn"});
-        bold(root, "Vận động:");
-        Choice exercise = new Choice(root, new String[]{"Trước vận động", "Sau vận động"});
 
         bold(root, "1. Nhìn chung, việc đeo đồng hồ đo nhịp tim và độ bão hoà oxy máu có gây khó chịu không?");
         Choice q1 = new Choice(root, DISCOMFORT);
@@ -75,40 +75,43 @@ final class SessionSurveyDialog {
         Choice q1c = new Choice(root, DISCOMFORT);
         EditText q1d = labeledInput(root, "d. Lý do khác:", Typeface.NORMAL);
 
-        bold(root, "2. Trong thời gian đeo thiết bị, các thông số sinh hiệu như nhịp tim, độ bão hoà oxy trong máu (SpO2),… được xem trung bình mấy lần/ngày?");
-        EditText q2 = timesPerDayInput(root);
+        bold(root, "2. Lần đo này anh/chị có gặp khó khăn gì không?");
+        MultiChoice q2 = new MultiChoice(root, DIFFICULTY);
+        EditText q2Other = new EditText(activity);
+        q2Other.setHint("Khác: ghi rõ");
+        q2Other.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        root.addView(q2Other);
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(root);
 
         return buildDialog("Bảng khảo sát ý kiến bệnh nhân về thiết bị đeo", scroll, "Gửi", () -> {
             boolean q1Discomfort = q1.selected() > 0;
-            if (meal.selected() < 0 || exercise.selected() < 0 || q1.selected() < 0 || value(q2).isEmpty()
+            List<String> q2Codes = q2.codes(DIFFICULTY_CODES);
+            boolean q2OtherChecked = q2Codes.contains(DIFFICULTY_CODES[DIFFICULTY_CODES.length - 1]);
+            if (q1.selected() < 0 || q2Codes.isEmpty() || (q2OtherChecked && value(q2Other).isEmpty())
                     || (q1Discomfort && (q1a.selected() < 0 || q1b.selected() < 0 || q1c.selected() < 0))) {
                 return false;
             }
-            Map<String, Object> sessionNote = new LinkedHashMap<>();
-            sessionNote.put("meal", meal.selected() == 0 ? "before" : "after");
-            sessionNote.put("exercise", exercise.selected() == 0 ? "before" : "after");
             Map<String, Object> survey = new LinkedHashMap<>();
             survey.put("q1_watch_discomfort", q1.code(DISCOMFORT_CODES));
             survey.put("q1a_wrist", q1a.code(DISCOMFORT_CODES));
             survey.put("q1b_finger_sensor", q1b.code(DISCOMFORT_CODES));
             survey.put("q1c_cable", q1c.code(DISCOMFORT_CODES));
             survey.put("q1d_other", value(q1d));
-            survey.put("q2_views_per_day", Integer.parseInt(value(q2)));
-            submit(sessionNote, survey);
+            survey.put("q2_difficulties", q2Codes);
+            survey.put("q2_other", q2OtherChecked ? value(q2Other) : "");
+            submit(survey);
             return true;
         });
     }
 
-    private void submit(Map<String, Object> sessionNote, Map<String, Object> survey) {
+    private void submit(Map<String, Object> survey) {
         Date now = new Date();
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("research_code", researchCode);
         json.put("recording_time", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US).format(now));
         json.put("data_type", "session_survey");
-        json.put("session_note", sessionNote);
         json.put("measurement", measurement);
         json.put("survey", survey);
 
@@ -186,20 +189,6 @@ final class SessionSurveyDialog {
         return et;
     }
 
-    /** "[________] lần/ngày" */
-    private EditText timesPerDayInput(LinearLayout parent) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        EditText et = new EditText(activity);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER);
-        et.setFilters(new InputFilter[]{new InputFilter.LengthFilter(3)});
-        row.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        text(row, "lần/ngày", Typeface.NORMAL);
-        parent.addView(row);
-        return et;
-    }
-
     private static String value(EditText et) {
         return et.getText().toString().trim();
     }
@@ -253,6 +242,49 @@ final class SessionSurveyDialog {
         String code(String[] codes) {
             int i = selected();
             return i < 0 ? null : codes[i];
+        }
+    }
+
+    /** Nhóm ô tích chọn nhiều; ô đầu ("Không") loại trừ các ô còn lại. */
+    private final class MultiChoice {
+        private final CheckBox[] boxes;
+
+        MultiChoice(LinearLayout parent, String[] options) {
+            WrapLayout row = new WrapLayout(activity);
+            boxes = new CheckBox[options.length];
+            for (int i = 0; i < options.length; i++) {
+                CheckBox cb = new CheckBox(activity);
+                cb.setText(options[i]);
+                cb.setTextColor(0xFF000000);
+                cb.setPadding(0, 0, dp(12), 0);
+                final boolean isNone = i == 0;
+                cb.setOnCheckedChangeListener((b, checked) -> {
+                    if (!checked) {
+                        return;
+                    }
+                    if (isNone) {
+                        for (int j = 1; j < boxes.length; j++) {
+                            boxes[j].setChecked(false);
+                        }
+                    } else {
+                        boxes[0].setChecked(false);
+                    }
+                });
+                boxes[i] = cb;
+                row.addView(cb);
+            }
+            parent.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        List<String> codes(String[] codes) {
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < boxes.length; i++) {
+                if (boxes[i].isChecked()) {
+                    out.add(codes[i]);
+                }
+            }
+            return out;
         }
     }
 
