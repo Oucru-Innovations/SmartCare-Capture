@@ -376,6 +376,11 @@ public class PatientInfoPopup {
         editor.apply();
     }
 
+    /** Ghi đè research code đã lưu (dùng khi người dùng chọn tiếp tục phiên của mã cũ). */
+    public void saveResearchCode(String researchCode) {
+        preferences.edit().putString(KEY_RESEARCH_CODE, researchCode).apply();
+    }
+
     // Method to request editing of patient info
     public void requestEdit() {
         SharedPreferences.Editor editor = preferences.edit();

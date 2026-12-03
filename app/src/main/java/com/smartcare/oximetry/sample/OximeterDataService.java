@@ -293,6 +293,23 @@ public class OximeterDataService extends Service {
             // a connected device no longer produces an empty header-only file.
             prepareForDataCollection(patientCode, enableChunkFile, timeInterval);
 
+            // A session left running in the background (e.g. auto-reconnect) may already have a
+            // CSV open under the PREVIOUS patient code. Close it and reopen under the new code,
+            // otherwise the new patient's data is written into the old patient's file.
+            String openCode = OximeterDataWriterFunctions.getPatientCode();
+            if (OximeterDataWriterFunctions.isRecordingActive() && !patientCode.equals(openCode)) {
+                flushBufferedDataQuietly();
+                OximeterDataWriterFunctions.startNewRecording(System.currentTimeMillis(), patientCode,
+                        enableChunkFile, timeInterval);
+                FileLogger.logEvent("SERVICE", "PATIENT_CODE_CHANGED_SPLIT",
+                        "Closed CSV of " + openCode + "; reopened for " + patientCode);
+            }
+            if (RecordingSessionPrefs.isActive(getApplicationContext())) {
+                // Keep the persisted session in sync so a process restart restores the new code.
+                RecordingSessionPrefs.markActive(this, patientCode, enableChunkFile, timeInterval,
+                        System.currentTimeMillis());
+            }
+
             Log.i(TAG, "Oximeter Data Service started with patient code: " + patientCode);
 
             FileLogger.logEvent("SERVICE", "SERVICE_STARTED",

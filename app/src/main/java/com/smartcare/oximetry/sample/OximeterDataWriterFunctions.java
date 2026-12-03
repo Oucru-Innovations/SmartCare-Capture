@@ -98,6 +98,11 @@ public class OximeterDataWriterFunctions {
         return currentWriter != null && currentFileUri != null;
     }
 
+    /** Patient code dùng để đặt tên segment đang mở. */
+    public static String getPatientCode() {
+        return patientCode;
+    }
+
     /** URI (dạng String) của file segment đang mở, hoặc null nếu không có phiên nào đang ghi. */
     public static String getCurrentOpenFileUriString() {
         return currentFileUri != null ? currentFileUri.toString() : null;

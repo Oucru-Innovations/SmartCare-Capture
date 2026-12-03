@@ -1152,18 +1152,8 @@ public class RecordActivity extends Activity {
                     patientCodeTextView.setTextColor(Color.RED);
 
                     // Set listener to enable functions when code is confirmed
-                    patientInfoPopup.setOnPatientInfoSavedListener(() -> {
-                        startBluetoothBackgroundScan();
-                        updatePatientInfoDisplay();
-                        mControlButton.setEnabled(true);
-                        if (findViewById(R.id.annotateButton) != null) {
-                            findViewById(R.id.annotateButton).setEnabled(true);
-                        }
-                        patientCodeTextView.setTextColor(Color.BLACK);
-
-                        FileLogger.i(TAG, "Patient code confirmed: " + formattedCode);
-//                        new ShowAnnotate(RecordActivity.this, formattedCode);
-                    });
+                    patientInfoPopup.setOnPatientInfoSavedListener(
+                            this::onStartupPatientCodeConfirmed);
                 } else {
                     // Try again later if the window token isn't ready
                     handler.postDelayed(this::checkAndRequestPatientCode, 100);
@@ -1172,6 +1162,60 @@ public class RecordActivity extends Activity {
                 Log.e(TAG, "Error showing patient info popup", e);
             }
         });
+    }
+
+    /**
+     * A recording session may still be running in the background under another patient (the user
+     * left the screen without pressing Stop). Ask whether to end it before switching patients,
+     * otherwise the new patient's samples keep going into the old patient's CSV.
+     */
+    private void onStartupPatientCodeConfirmed() {
+        String newCode = patientInfoPopup.getSavedPatientInfo().getResearchCode();
+        RecordingSessionPrefs.Session session = RecordingSessionPrefs.load(this);
+        final String oldCode = session.patientCode;
+        if (!session.active || TextUtils.isEmpty(oldCode) || oldCode.equals(newCode)) {
+            applyConfirmedPatientCode();
+            return;
+        }
+        FileLogger.logEvent("USER", "PATIENT_SWITCH_PROMPT",
+                "activeSession=" + oldCode + " newCode=" + newCode);
+        new AlertDialog.Builder(this)
+                .setTitle("Previous recording still running")
+                .setMessage("The session for " + oldCode + " is still recording.\n"
+                        + "Are you now measuring patient " + newCode + "?")
+                .setCancelable(false)
+                .setPositiveButton("End " + oldCode + ", start " + newCode, (d, w) -> {
+                    FileLogger.logEvent("USER", "PATIENT_SWITCH_END_OLD",
+                            "ended=" + oldCode + " new=" + newCode);
+                    // Capture the device MAC first: ending the session clears it from prefs, and
+                    // connectedMac is null when the device was mid-reconnect in the background.
+                    String mac = !TextUtils.isEmpty(connectedMac) ? connectedMac
+                            : RecordingSessionPrefs.loadLastMac(this);
+                    // Same as pressing Stop: finalizes the old CSV under the old code.
+                    stopDisconnectExit(true);
+                    applyConfirmedPatientCode();
+                    // Reconnect the same device for the new patient (the runnable waits while
+                    // the disconnect flow is still in progress).
+                    scheduleAutoReconnect(mac, AUTO_RECONNECT_INITIAL_DELAY_MS);
+                })
+                .setNegativeButton("Continue " + oldCode, (d, w) -> {
+                    FileLogger.logEvent("USER", "PATIENT_SWITCH_KEEP_OLD",
+                            "kept=" + oldCode + " rejected=" + newCode);
+                    patientInfoPopup.saveResearchCode(oldCode);
+                    applyConfirmedPatientCode();
+                })
+                .show();
+    }
+
+    private void applyConfirmedPatientCode() {
+        startBluetoothBackgroundScan();
+        updatePatientInfoDisplay();
+        mControlButton.setEnabled(true);
+        if (findViewById(R.id.annotateButton) != null) {
+            findViewById(R.id.annotateButton).setEnabled(true);
+        }
+        patientCodeTextView.setTextColor(Color.BLACK);
+        FileLogger.i(TAG, "Patient code confirmed: " + formattedCode);
     }
 
     //menu
