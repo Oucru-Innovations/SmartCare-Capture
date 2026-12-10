@@ -98,62 +98,91 @@ public class FileUploader {
      * copy nội dung rồi xóa bản gốc và đánh dấu đã upload trong registry.
      */
     public static boolean moveFileToUploadedFolderFromUri(Context context, String uriPath) {
-        try {
-            // Get the content resolver
-            ContentResolver contentResolver = context.getContentResolver();
+        boolean moved = moveFileFromUri(context, uriPath, "Download/OximeterData/Uploaded");
+        if (moved) {
+            AppRecordingRegistry.markUploaded(context, uriPath);
+        }
+        return moved;
+    }
 
-            // Parse the URI string
-            Uri sourceUri = Uri.parse(uriPath);
+    /**
+     * Di chuyển file content-URI sang {@code relativePath} trong MediaStore Downloads: copy rồi xoá bản gốc.
+     * Nếu copy lỗi hoặc không xoá được bản gốc thì gỡ bản copy, để file không nằm ở hai nơi.
+     */
+    public static boolean moveFileFromUri(Context context, String uriPath, String relativePath) {
+        ContentResolver contentResolver = context.getContentResolver();
+        Uri sourceUri = Uri.parse(uriPath);
 
-            // Extract file details from source URI
-            String fileName = null;
-            try (Cursor cursor = contentResolver.query(sourceUri, null, null, null, null)) {
-                if (cursor != null && cursor.moveToFirst()) {
-                    int nameIndex = cursor.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME);
+        String fileName = null;
+        try (Cursor cursor = contentResolver.query(sourceUri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int nameIndex = cursor.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME);
+                if (nameIndex >= 0) {
                     fileName = cursor.getString(nameIndex);
                 }
             }
-
-            if (fileName == null) {
-                Log.e("FileUploader", "Could not retrieve file name from URI: " + uriPath);
-                return false;
-            }
-
-            // Create the destination URI in the "Uploaded" subfolder
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-            values.put(MediaStore.Downloads.MIME_TYPE, "text/csv");
-            values.put(MediaStore.Downloads.RELATIVE_PATH, "Download/OximeterData/Uploaded");
-
-            // Insert the new file
-            Uri destinationUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-
-            if (destinationUri != null) {
-                // Copy the content from source to destination
-                try (InputStream is = contentResolver.openInputStream(sourceUri);
-                     OutputStream os = contentResolver.openOutputStream(destinationUri)) {
-
-                    if (is == null || os == null) {
-                        Log.e("FileUploader", "Could not open streams for copy operation");
-                        return false;
-                    }
-
-                    byte[] buffer = new byte[1024];
-                    int length;
-                    while ((length = is.read(buffer)) > 0) {
-                        os.write(buffer, 0, length);
-                    }
-
-                    // Delete the original file
-                    contentResolver.delete(sourceUri, null, null);
-                    AppRecordingRegistry.markUploaded(context, uriPath);
-
-                    return true;
-                }
-            }
-            return false;
         } catch (Exception e) {
-            Log.e("FileUploader", "Error moving file: " + e.getMessage(), e);
+            Log.e("FileUploader", "Could not query source URI: " + uriPath, e);
+            return false;
+        }
+        if (fileName == null) {
+            Log.e("FileUploader", "Could not retrieve file name from URI: " + uriPath);
+            return false;
+        }
+
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+        // MIME must match the extension, otherwise MediaStore may append ".csv" to Annotation_*.json.
+        values.put(MediaStore.Downloads.MIME_TYPE,
+                fileName.toLowerCase(java.util.Locale.US).endsWith(".json") ? "application/json" : "text/csv");
+        values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
+
+        Uri destinationUri;
+        try {
+            destinationUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        } catch (Exception e) {
+            Log.e("FileUploader", "Could not create destination in " + relativePath, e);
+            return false;
+        }
+        if (destinationUri == null) {
+            return false;
+        }
+
+        boolean copied = false;
+        try (InputStream is = contentResolver.openInputStream(sourceUri);
+             OutputStream os = contentResolver.openOutputStream(destinationUri)) {
+            if (is != null && os != null) {
+                byte[] buffer = new byte[8192];
+                int length;
+                while ((length = is.read(buffer)) > 0) {
+                    os.write(buffer, 0, length);
+                }
+                copied = true;
+            }
+        } catch (Exception e) {
+            Log.e("FileUploader", "Error copying file: " + e.getMessage(), e);
+        }
+
+        // Delete the original only after the copy stream is closed (flushed).
+        if (copied && deleteUri(context, sourceUri)) {
+            return true;
+        }
+        deleteUri(context, destinationUri);
+        return false;
+    }
+
+    /** Xoá file theo URI: file://, document URI (SAF) hoặc MediaStore. */
+    public static boolean deleteUri(Context context, Uri uri) {
+        try {
+            if ("file".equals(uri.getScheme())) {
+                return new File(uri.getPath()).delete();
+            }
+            if (android.provider.DocumentsContract.isDocumentUri(context, uri)) {
+                return android.provider.DocumentsContract.deleteDocument(context.getContentResolver(), uri);
+            }
+            return context.getContentResolver().delete(uri, null, null) > 0;
+        } catch (Exception e) {
+            Log.e("FileUploader", "Delete failed: " + uri, e);
             return false;
         }
     }

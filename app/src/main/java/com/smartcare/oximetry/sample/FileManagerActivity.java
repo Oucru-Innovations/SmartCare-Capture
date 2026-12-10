@@ -56,6 +56,8 @@ public class FileManagerActivity extends Activity {
     private ListView uploadedListView;
     private TextView emptyTextView;
     private TextView emptyUploadedTextView;
+    private ListView trashListView;
+    private TextView emptyTrashTextView;
     private Button refreshButton;
     private Button backButton;
     private Button folderAccessButton;
@@ -72,8 +74,10 @@ public class FileManagerActivity extends Activity {
 
     private final ArrayList<CsvFile> csvFiles = new ArrayList<>();
     private final ArrayList<CsvFile> uploadedFiles = new ArrayList<>();
+    private final ArrayList<CsvFile> trashFiles = new ArrayList<>();
     private CsvFileAdapter adapter;
     private UploadedFileAdapter uploadedAdapter;
+    private TrashFileAdapter trashAdapter;
 
     /** Fires when the recording flow inserts/renames/deletes a MediaStore Downloads entry. */
     private ContentObserver downloadsObserver;
@@ -100,6 +104,9 @@ public class FileManagerActivity extends Activity {
 
         uploadedAdapter = new UploadedFileAdapter();
         uploadedListView.setAdapter(uploadedAdapter);
+
+        trashAdapter = new TrashFileAdapter();
+        trashListView.setAdapter(trashAdapter);
 
         FileLogger.getInstance(this);
         FileLogger.logEvent("USER", "FILE_MANAGER_OPENED",
@@ -178,6 +185,8 @@ public class FileManagerActivity extends Activity {
         uploadedListView = findViewById(R.id.uploadedListView);
         emptyTextView = findViewById(R.id.emptyTextView);
         emptyUploadedTextView = findViewById(R.id.emptyUploadedTextView);
+        trashListView = findViewById(R.id.trashListView);
+        emptyTrashTextView = findViewById(R.id.emptyTrashTextView);
         refreshButton = findViewById(R.id.refreshButton);
         backButton = findViewById(R.id.backButton);
         folderAccessButton = findViewById(R.id.folderAccessButton);
@@ -354,6 +363,11 @@ public class FileManagerActivity extends Activity {
         tabSpec2.setIndicator("Uploaded Files");
         tabHost.addTab(tabSpec2);
 
+        TabHost.TabSpec tabSpec3 = tabHost.newTabSpec("trash");
+        tabSpec3.setContent(R.id.tab3);
+        tabSpec3.setIndicator("Trash");
+        tabHost.addTab(tabSpec3);
+
         tabHost.setCurrentTab(0);
     }
 
@@ -384,7 +398,8 @@ public class FileManagerActivity extends Activity {
                         OximeterDataFileIndex.queryPendingFiles(this);
                 List<OximeterDataFileIndex.FileEntry> uploaded =
                         OximeterDataFileIndex.queryUploadedFiles(this);
-                mainHandler.post(() -> applyLoadedEntries(generation, pending, uploaded, showToast));
+                List<OximeterDataFileIndex.FileEntry> trash = TrashBin.purgeExpired(this);
+                mainHandler.post(() -> applyLoadedEntries(generation, pending, uploaded, trash, showToast));
             } catch (Exception e) {
                 Log.e(TAG, "Failed to refresh file lists", e);
                 mainHandler.post(() -> {
@@ -402,6 +417,7 @@ public class FileManagerActivity extends Activity {
     private void applyLoadedEntries(int generation,
                                     List<OximeterDataFileIndex.FileEntry> pendingEntries,
                                     List<OximeterDataFileIndex.FileEntry> uploadedEntries,
+                                    List<OximeterDataFileIndex.FileEntry> trashEntries,
                                     boolean showToast) {
         if (generation != refreshGeneration || isFinishing()) {
             return;
@@ -419,6 +435,10 @@ public class FileManagerActivity extends Activity {
         for (OximeterDataFileIndex.FileEntry entry : uploadedEntries) {
             uploadedFiles.add(new CsvFile(entry));
         }
+        trashFiles.clear();
+        for (OximeterDataFileIndex.FileEntry entry : trashEntries) {
+            trashFiles.add(new CsvFile(entry));
+        }
 
         if (pendingEntries.isEmpty()) {
             emptyTextView.setText("No files found. Expected SmartCareCsv*.csv or Annotation_*.json under Download/OximeterData (spelling: Oximeter). "
@@ -430,6 +450,7 @@ public class FileManagerActivity extends Activity {
 
         updateActiveFileList();
         updateUploadedFileList();
+        updateTrashFileList();
         scheduleAutoFolderAccessIfStillEmpty();
         if (showToast) {
             Toast.makeText(this, "File lists refreshed", Toast.LENGTH_SHORT).show();
@@ -467,6 +488,63 @@ public class FileManagerActivity extends Activity {
 
         uploadedListView.setOnItemClickListener((parent, view, position, id) ->
                 openCsvFile(uploadedFiles.get(position)));
+    }
+
+    private void updateTrashFileList() {
+        trashAdapter.notifyDataSetChanged();
+        boolean empty = trashFiles.isEmpty();
+        trashListView.setVisibility(empty ? View.GONE : View.VISIBLE);
+        emptyTrashTextView.setVisibility(empty ? View.VISIBLE : View.GONE);
+        trashListView.setOnItemClickListener((parent, view, position, id) ->
+                openCsvFile(trashFiles.get(position)));
+    }
+
+    /** Hỏi xác nhận rồi chuyển file pending vào Trash (giữ 30 ngày, có thể khôi phục). */
+    private void confirmMoveToTrash(CsvFile csvFile) {
+        new AlertDialog.Builder(this)
+                .setTitle("Move to Trash")
+                .setMessage("Move '" + csvFile.getName() + "' to Trash?\n\n"
+                        + "It can be restored from the Trash tab within 30 days, "
+                        + "after which it is deleted permanently.")
+                .setPositiveButton("Move to Trash", (d, w) -> runFileAction(
+                        () -> TrashBin.moveToTrash(this, csvFile.entry),
+                        "Moved to Trash", "Could not move file to Trash"))
+                .setNegativeButton("Cancel", null)
+                .setIcon(android.R.drawable.ic_dialog_alert)
+                .show();
+    }
+
+    /** Khôi phục file từ Trash về Pending. */
+    private void confirmRestore(CsvFile csvFile) {
+        new AlertDialog.Builder(this)
+                .setTitle("Restore File")
+                .setMessage("Restore '" + csvFile.getName() + "' to Pending Files?")
+                .setPositiveButton("Restore", (d, w) -> runFileAction(
+                        () -> TrashBin.restore(this, csvFile.entry),
+                        "File restored", "Could not restore file"))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** Chạy thao tác di chuyển file (copy có thể lâu) ngoài main thread, rồi báo kết quả và refresh. */
+    private void runFileAction(java.util.concurrent.Callable<Boolean> action, String okMsg, String failMsg) {
+        fileQueryExecutor.execute(() -> {
+            boolean ok;
+            try {
+                ok = action.call();
+            } catch (Exception e) {
+                Log.e(TAG, failMsg, e);
+                ok = false;
+            }
+            boolean result = ok;
+            mainHandler.post(() -> {
+                if (isFinishing()) {
+                    return;
+                }
+                Toast.makeText(this, result ? okMsg : failMsg, Toast.LENGTH_SHORT).show();
+                refreshFileListsQuiet();
+            });
+        });
     }
 
     /** Hỏi xác nhận rồi xoá file đã upload khỏi thiết bị và cập nhật lại danh sách Uploaded. */
@@ -544,6 +622,8 @@ public class FileManagerActivity extends Activity {
             TextView fileSizeText = convertView.findViewById(R.id.fileSizeText);
             TextView fileDateText = convertView.findViewById(R.id.fileDateText);
             ImageButton uploadButton = convertView.findViewById(R.id.uploadButton);
+            ImageButton trashButton = convertView.findViewById(R.id.trashButton);
+            trashButton.setOnClickListener(v -> confirmMoveToTrash(csvFile));
 
             fileNameText.setText(csvFile.getName());
             fileSizeText.setText(String.format("Size: %s", csvFile.getFormattedSize()));
@@ -611,6 +691,49 @@ public class FileManagerActivity extends Activity {
                 v.setPressed(true);
             });
 
+            return convertView;
+        }
+    }
+
+    /** Adapter cho tab "Trash": chỉ có nút khôi phục, không cho xoá thủ công (tự xoá sau 30 ngày). */
+    private class TrashFileAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return trashFiles.size();
+        }
+
+        @Override
+        public CsvFile getItem(int position) {
+            return trashFiles.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            if (convertView == null) {
+                convertView = LayoutInflater.from(FileManagerActivity.this)
+                        .inflate(R.layout.item_uploaded_file, parent, false);
+                ImageButton restore = convertView.findViewById(R.id.deleteButton);
+                restore.setImageResource(android.R.drawable.ic_menu_revert);
+                restore.setImageTintList(null);
+                restore.setContentDescription("Restore file");
+            }
+
+            CsvFile csvFile = getItem(position);
+            TextView fileNameText = convertView.findViewById(R.id.uploadedFileNameText);
+            TextView fileDateText = convertView.findViewById(R.id.uploadedFileDateText);
+            ImageButton restoreButton = convertView.findViewById(R.id.deleteButton);
+
+            fileNameText.setText(csvFile.getName());
+            long expiresAt = TrashBin.expiresAt(FileManagerActivity.this, csvFile.getName());
+            fileDateText.setText("Deleted permanently on: " + new SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm", Locale.getDefault()).format(new Date(expiresAt)));
+            restoreButton.setOnClickListener(v -> confirmRestore(csvFile));
+            fileNameText.setOnClickListener(v -> openCsvFile(csvFile));
             return convertView;
         }
     }

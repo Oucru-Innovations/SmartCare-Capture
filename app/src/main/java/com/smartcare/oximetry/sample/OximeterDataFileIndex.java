@@ -37,6 +37,8 @@ public final class OximeterDataFileIndex {
     /** Common manual-folder typo next to {@link #FOLDER_NAME}; scanned for listing only. */
     private static final String FOLDER_NAME_TYPO = "OximetaData";
     private static final String UPLOADED_SUBDIR = "Uploaded";
+    /** Pending files the user deleted; restorable, purged after 30 days (see {@link TrashBin}). */
+    public static final String TRASH_SUBDIR = "Trash";
 
     private static final String PREFIX_SMARTCARE = "SmartCareCsv";
     /** Exported per-note JSON only; not {@code Annotation/Annotations.json}. */
@@ -88,12 +90,10 @@ public final class OximeterDataFileIndex {
     public static List<FileEntry> queryPendingFiles(Context context) {
         List<FileEntry> merged = new ArrayList<>();
         List<FileEntry> disk = scanPendingDiskFiles(context);
-        List<FileEntry> mediaDl = queryMediaStoreDownloads(context, false);
-        List<FileEntry> mediaFiles = queryMediaStoreFilesVolume(context, false);
+        List<FileEntry> mediaDl = queryMediaStoreDownloads(context, null);
+        List<FileEntry> mediaFiles = queryMediaStoreFilesVolume(context, null);
         List<FileEntry> registry = AppRecordingRegistry.queryRegistryPending(context);
-        List<FileEntry> docPending = new ArrayList<>();
-        List<FileEntry> docUploaded = new ArrayList<>();
-        collectDocumentTreeSplit(context, docPending, docUploaded);
+        List<FileEntry> docPending = collectDocumentTree(context, null);
         mergeByDisplayName(merged, disk);
         mergeByDisplayName(merged, mediaDl);
         mergeByDisplayName(merged, mediaFiles);
@@ -106,7 +106,6 @@ public final class OximeterDataFileIndex {
                         + " mediaFilesCount=" + mediaFiles.size()
                         + " registryCount=" + registry.size()
                         + " docTreePending=" + docPending.size()
-                        + " docTreeUploaded=" + docUploaded.size()
                         + " path=" + getPendingDirectory().getAbsolutePath());
         logEntryNames("pending", merged);
         return merged;
@@ -114,19 +113,22 @@ public final class OximeterDataFileIndex {
 
     /** Uploaded tab: disk + MediaStore under {@code Uploaded}. */
     public static List<FileEntry> queryUploadedFiles(Context context) {
+        return querySubdirFiles(context, UPLOADED_SUBDIR, "uploaded");
+    }
+
+    /** Trash tab: disk + MediaStore under {@code Trash}. */
+    public static List<FileEntry> queryTrashFiles(Context context) {
+        return querySubdirFiles(context, TRASH_SUBDIR, "trash");
+    }
+
+    private static List<FileEntry> querySubdirFiles(Context context, String subdir, String logName) {
         List<FileEntry> merged = new ArrayList<>();
-        List<FileEntry> disk = scanUploadedDiskFiles(context);
-        List<FileEntry> mediaDl = queryMediaStoreDownloads(context, true);
-        List<FileEntry> mediaFiles = queryMediaStoreFilesVolume(context, true);
-        List<FileEntry> docPending = new ArrayList<>();
-        List<FileEntry> docUploaded = new ArrayList<>();
-        collectDocumentTreeSplit(context, docPending, docUploaded);
-        mergeByDisplayName(merged, disk);
-        mergeByDisplayName(merged, mediaDl);
-        mergeByDisplayName(merged, mediaFiles);
-        mergeByDisplayName(merged, docUploaded);
+        mergeByDisplayName(merged, scanSubdirDiskFiles(context, subdir));
+        mergeByDisplayName(merged, queryMediaStoreDownloads(context, subdir));
+        mergeByDisplayName(merged, queryMediaStoreFilesVolume(context, subdir));
+        mergeByDisplayName(merged, collectDocumentTree(context, subdir));
         sortByModifiedDesc(merged);
-        logEntryNames("uploaded", merged);
+        logEntryNames(logName, merged);
         return merged;
     }
 
@@ -272,7 +274,8 @@ public final class OximeterDataFileIndex {
      * Rows in {@link MediaStore.Downloads} whose name matches SmartCareCsv* / Annotation_*,
      * filtered by relative path under OximeterData (pending vs Uploaded).
      */
-    private static List<FileEntry> queryMediaStoreDownloads(Context context, boolean uploadedOnly) {
+    /** @param subdir {@code null} = pending (OximeterData root), else {@link #UPLOADED_SUBDIR} / {@link #TRASH_SUBDIR}. */
+    private static List<FileEntry> queryMediaStoreDownloads(Context context, String subdir) {
         List<FileEntry> results = new ArrayList<>();
         if (context == null) {
             return results;
@@ -310,12 +313,11 @@ public final class OximeterDataFileIndex {
                     continue;
                 }
                 String relPath = pathCol >= 0 ? cursor.getString(pathCol) : null;
-                boolean inUploaded = isInUploadedRelativePath(relPath);
                 boolean underOximeter = relPath == null || relPathMentionsOximeterFolder(relPath);
                 if (!underOximeter) {
                     continue;
                 }
-                if (uploadedOnly != inUploaded) {
+                if (!TextUtils.equals(subdirOf(relPath), subdir)) {
                     continue;
                 }
                 long id = cursor.getLong(idCol);
@@ -329,9 +331,9 @@ public final class OximeterDataFileIndex {
                 results.add(new FileEntry(uri, name, size, modified));
             }
         } catch (Exception e) {
-            Log.e(TAG, "queryMediaStoreDownloads failed uploadedOnly=" + uploadedOnly, e);
+            Log.e(TAG, "queryMediaStoreDownloads failed subdir=" + subdir, e);
         }
-        Log.d(TAG, "MediaStore downloads uploadedOnly=" + uploadedOnly + " count=" + results.size());
+        Log.d(TAG, "MediaStore downloads subdir=" + subdir + " count=" + results.size());
         return results;
     }
 
@@ -339,7 +341,7 @@ public final class OximeterDataFileIndex {
      * Samsung/API 30: some rows appear in {@link MediaStore.Files} but not in the Downloads view.
      * Uses the same display-name rules; pending vs Uploaded from {@link MediaStore.MediaColumns#RELATIVE_PATH}.
      */
-    private static List<FileEntry> queryMediaStoreFilesVolume(Context context, boolean uploadedOnly) {
+    private static List<FileEntry> queryMediaStoreFilesVolume(Context context, String subdir) {
         List<FileEntry> results = new ArrayList<>();
         if (context == null) {
             return results;
@@ -380,7 +382,7 @@ public final class OximeterDataFileIndex {
                     continue;
                 }
                 String relPath = pathCol >= 0 ? cursor.getString(pathCol) : null;
-                if (!matchesFilesQueryRow(relPath, uploadedOnly)) {
+                if (!matchesFilesQueryRow(relPath, subdir)) {
                     continue;
                 }
                 long id = cursor.getLong(idCol);
@@ -401,18 +403,27 @@ public final class OximeterDataFileIndex {
                 results.add(new FileEntry(uri, name, size, modified));
             }
         } catch (Exception e) {
-            Log.e(TAG, "queryMediaStoreFilesVolume failed uploadedOnly=" + uploadedOnly, e);
+            Log.e(TAG, "queryMediaStoreFilesVolume failed subdir=" + subdir, e);
         }
-        Log.d(TAG, "MediaStore files vol uploadedOnly=" + uploadedOnly + " count=" + results.size());
+        Log.d(TAG, "MediaStore files vol subdir=" + subdir + " count=" + results.size());
         return results;
     }
 
-    private static boolean isInUploadedRelativePath(String relPath) {
-        if (TextUtils.isEmpty(relPath)) {
-            return false;
+    /**
+     * Which OximeterData subfolder a RELATIVE_PATH / document ID points into:
+     * {@link #UPLOADED_SUBDIR}, {@link #TRASH_SUBDIR}, or {@code null} for pending (root).
+     */
+    static String subdirOf(String path) {
+        if (TextUtils.isEmpty(path)) {
+            return null;
         }
-        String n = relPath.replace('\\', '/');
-        return n.contains("/" + UPLOADED_SUBDIR + "/") || n.endsWith("/" + UPLOADED_SUBDIR);
+        String n = path.replace('\\', '/');
+        for (String s : new String[]{UPLOADED_SUBDIR, TRASH_SUBDIR}) {
+            if (n.contains("/" + s + "/") || n.endsWith("/" + s)) {
+                return s;
+            }
+        }
+        return null;
     }
 
     private static boolean relPathMentionsOximeterFolder(String relPath) {
@@ -424,14 +435,13 @@ public final class OximeterDataFileIndex {
                 || p.contains(FOLDER_NAME_TYPO.toLowerCase(Locale.US));
     }
 
-    /** Pending vs uploaded split for MediaStore.Files rows. */
-    private static boolean matchesFilesQueryRow(String relPath, boolean uploadedOnly) {
-        boolean inUploaded = isInUploadedRelativePath(relPath);
-        if (uploadedOnly) {
-            return inUploaded && relPathMentionsOximeterFolder(relPath);
-        }
-        if (inUploaded) {
+    /** Pending / Uploaded / Trash split for MediaStore.Files rows. */
+    private static boolean matchesFilesQueryRow(String relPath, String subdir) {
+        if (!TextUtils.equals(subdirOf(relPath), subdir)) {
             return false;
+        }
+        if (subdir != null) {
+            return relPathMentionsOximeterFolder(relPath);
         }
         return TextUtils.isEmpty(relPath) || relPathMentionsOximeterFolder(relPath);
     }
@@ -498,7 +508,8 @@ public final class OximeterDataFileIndex {
                 continue;
             }
             for (File child : children) {
-                if (child.isDirectory() && UPLOADED_SUBDIR.equals(child.getName())) {
+                if (child.isDirectory() && (UPLOADED_SUBDIR.equals(child.getName())
+                        || TRASH_SUBDIR.equals(child.getName()))) {
                     continue;
                 }
                 collectDiskFilesRecursive(context, child, results);
@@ -508,22 +519,22 @@ public final class OximeterDataFileIndex {
         return results;
     }
 
-    private static List<FileEntry> scanUploadedDiskFiles(Context context) {
+    private static List<FileEntry> scanSubdirDiskFiles(Context context, String subdir) {
         List<FileEntry> results = new ArrayList<>();
-        File mainUploaded = getUploadedDirectory();
-        if (mainUploaded.exists() && mainUploaded.isDirectory()) {
-            collectDiskFilesRecursive(context, mainUploaded, results);
+        File main = new File(getPendingDirectory(), subdir);
+        if (main.exists() && main.isDirectory()) {
+            collectDiskFilesRecursive(context, main, results);
         }
-        File typoUploaded = new File(
+        File typo = new File(
                 new File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                         FOLDER_NAME_TYPO),
-                UPLOADED_SUBDIR);
-        if (typoUploaded.exists() && typoUploaded.isDirectory()
-                && !typoUploaded.getAbsolutePath().equals(mainUploaded.getAbsolutePath())) {
-            collectDiskFilesRecursive(context, typoUploaded, results);
+                subdir);
+        if (typo.exists() && typo.isDirectory()
+                && !typo.getAbsolutePath().equals(main.getAbsolutePath())) {
+            collectDiskFilesRecursive(context, typo, results);
         }
-        Log.d(TAG, "Disk uploaded app files: " + results.size());
+        Log.d(TAG, "Disk " + subdir + " app files: " + results.size());
         return results;
     }
 
@@ -613,39 +624,31 @@ public final class OximeterDataFileIndex {
 
     /**
      * User-granted {@link android.content.Intent#ACTION_OPEN_DOCUMENT_TREE} (typically
-     * {@code Download/OximeterData}): fills pending vs uploaded file rows using
+     * {@code Download/OximeterData}): file rows of one subfolder ({@code null} = pending) using
      * {@link android.provider.DocumentsContract} (works when {@link File} and MediaStore do not).
      */
-    private static void collectDocumentTreeSplit(Context context,
-            List<FileEntry> pendingOut, List<FileEntry> uploadedOut) {
-        pendingOut.clear();
-        uploadedOut.clear();
+    private static List<FileEntry> collectDocumentTree(Context context, String subdir) {
+        List<FileEntry> out = new ArrayList<>();
         if (context == null) {
-            return;
+            return out;
         }
         Uri treeUri = OximeterDataTreeAccess.getPersistedTreeUri(context);
         if (treeUri == null) {
-            return;
+            return out;
         }
         try {
             String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            walkDocumentTree(context, treeUri, rootDocId, false, pendingOut, uploadedOut);
-            Log.d(TAG, "Document tree split pending=" + pendingOut.size() + " uploaded=" + uploadedOut.size());
+            walkDocumentTree(context, treeUri, rootDocId, subdirOf(rootDocId), subdir, out);
+            Log.d(TAG, "Document tree subdir=" + subdir + " count=" + out.size());
         } catch (Exception e) {
-            Log.e(TAG, "collectDocumentTreeSplit failed for " + treeUri, e);
+            Log.e(TAG, "collectDocumentTree failed for " + treeUri, e);
         }
+        return out;
     }
 
-    private static boolean documentIdInUploadedBranch(String documentId) {
-        if (documentId == null) {
-            return false;
-        }
-        return documentId.contains("/" + UPLOADED_SUBDIR + "/")
-                || documentId.endsWith("/" + UPLOADED_SUBDIR);
-    }
-
+    /** @param subtree subfolder the walk is currently inside; {@code want} = subfolder to collect. */
     private static void walkDocumentTree(Context context, Uri treeUri, String docId,
-            boolean inUploadedSubtree, List<FileEntry> pendingOut, List<FileEntry> uploadedOut) {
+            String subtree, String want, List<FileEntry> out) {
         if (context == null || treeUri == null || docId == null) {
             return;
         }
@@ -675,19 +678,16 @@ public final class OximeterDataFileIndex {
                 String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : null;
                 long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
                 long lastMod = dateCol >= 0 ? cursor.getLong(dateCol) : 0L;
-                boolean idInUploaded = documentIdInUploadedBranch(childDocId);
-                boolean inUp = inUploadedSubtree || idInUploaded;
+                String childSubtree = subtree != null ? subtree : subdirOf(childDocId);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    boolean nextUploaded = inUploadedSubtree || UPLOADED_SUBDIR.equals(name) || idInUploaded;
-                    walkDocumentTree(context, treeUri, childDocId, nextUploaded, pendingOut, uploadedOut);
-                } else if (isAppDataFileName(name)) {
-                    Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId);
-                    FileEntry row = new FileEntry(fileUri, name, size, lastMod);
-                    if (inUp) {
-                        uploadedOut.add(row);
-                    } else {
-                        pendingOut.add(row);
+                    if (childSubtree == null
+                            && (UPLOADED_SUBDIR.equals(name) || TRASH_SUBDIR.equals(name))) {
+                        childSubtree = name;
                     }
+                    walkDocumentTree(context, treeUri, childDocId, childSubtree, want, out);
+                } else if (isAppDataFileName(name) && TextUtils.equals(childSubtree, want)) {
+                    Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId);
+                    out.add(new FileEntry(fileUri, name, size, lastMod));
                 }
             }
         } catch (Exception e) {
@@ -702,5 +702,9 @@ public final class OximeterDataFileIndex {
 
     public static File getUploadedDirectory() {
         return new File(getPendingDirectory(), UPLOADED_SUBDIR);
+    }
+
+    public static File getTrashDirectory() {
+        return new File(getPendingDirectory(), TRASH_SUBDIR);
     }
 }

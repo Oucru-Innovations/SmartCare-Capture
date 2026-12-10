@@ -33,6 +33,7 @@ public class SmartCareApplication extends Application {
                         + MemoryDiagnostics.formatDeviceSummary(this) + " | "
                         + MemoryDiagnostics.formatSnapshot(this));
         AnnotationUploadScheduler.scheduleDailyUpload(this);
+        new Thread(() -> TrashBin.purgeExpired(this), "TrashPurge").start();
     }
 
     /**
